@@ -419,6 +419,10 @@ body.dense .g-more      { font-size: 8px; }
 
 /* ─────────────── PRINT ─────────────── */
 @media print {
+  html, body, .year-grid, .g-day-event, .year-span-label, .month-event, .leg-dot {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
   .hdr { position: static !important; }
   .g-corner, .g-day-hdr { position: static !important; }
   .g-month-lbl { position: static !important; writing-mode: horizontal-tb; transform: none; }
@@ -687,6 +691,23 @@ function syncHeaderHeight() {
 }
 window.addEventListener('resize', syncHeaderHeight);
 window.addEventListener('resize', () => requestAnimationFrame(sizeYearSpanLabels));
+
+// Multi-day titles are positioned from the rendered grid. Printing can change
+// that grid's width, so recalculate once print layout is active and again when
+// returning to the screen layout.
+function syncYearSpanLabelsForPrint() {
+  sizeYearSpanLabels();
+  requestAnimationFrame(sizeYearSpanLabels);
+}
+window.addEventListener('beforeprint', syncYearSpanLabelsForPrint);
+window.addEventListener('afterprint', () => requestAnimationFrame(sizeYearSpanLabels));
+const printMedia = window.matchMedia('print');
+const onPrintMediaChange = event => {
+  if (event.matches) syncYearSpanLabelsForPrint();
+  else requestAnimationFrame(sizeYearSpanLabels);
+};
+if (printMedia.addEventListener) printMedia.addEventListener('change', onPrintMediaChange);
+else if (printMedia.addListener) printMedia.addListener(onPrintMediaChange);
 
 // ── Calendar Dropdown ──
 function renderCalDrop() {
