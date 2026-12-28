@@ -219,14 +219,15 @@ html, body {
   min-height: 40px;
   border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
-  padding: 4px 5px;
+  --day-pad-x: 5px;
+  padding: 4px var(--day-pad-x);
   background: var(--bg2);
   cursor: pointer;
-  overflow: hidden;
+  overflow: clip;
   transition: background 0.12s, box-shadow 0.12s;
 }
 .g-day:hover       { background: var(--hover); }
-.g-day:has(.multi-part) { position:relative; z-index:4; overflow:visible; }
+.g-day:has(.multi-part) { position:relative; z-index:4; overflow:clip; }
 .g-day:has(.multi-start) { z-index:6; }
 .g-day.wknd        { background: var(--weekend); }
 .g-day.wknd:hover  { background: var(--hover); }
@@ -264,7 +265,7 @@ html, body {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   color: #fff; line-height: 1.4;
 }
-.g-day-event.multi-part { border-radius:0; margin-left:-5px; margin-right:-5px; padding-left:6px; padding-right:6px; }
+.g-day-event.multi-part { border-radius:0; margin-left:calc(-1 * var(--day-pad-x)); margin-right:calc(-1 * var(--day-pad-x)); padding-left:6px; padding-right:6px; }
 .g-day-event.multi-start { border-radius:5px 0 0 5px; margin-left:0; }
 .g-day-event.multi-end { border-radius:0 5px 5px 0; margin-right:0; }
 .g-day-event.multi-mid, .g-day-event.multi-end { color:transparent; }
@@ -275,13 +276,14 @@ html, body {
 .g-day-event.multi-part { position:relative; z-index:2; }
 .g-day-event.allday { border-left: 3px solid rgba(255,255,255,0.4); }
 .g-day-event-slot { visibility:hidden; pointer-events:none; }
-.g-more { font-size: 9px; color: var(--muted); padding: 0 3px; }
+.g-day-event.is-collapsed { display:none; }
+.g-more { font-size: 9px; color: var(--muted); padding: 0 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ── Quarter dividers (APR / JUL / OCT) ── */
 .qtr-start { border-top: 3px solid var(--muted) !important; }
 
 /* Dense mode — row height < 55px */
-body.dense .g-day       { padding: 2px 3px; }
+body.dense .g-day       { --day-pad-x: 3px; padding: 2px var(--day-pad-x); }
 body.dense .g-day-dow   { display: none; }
 body.dense .g-day-num   { font-size: 10px; }
 body.dense .g-day-event { font-size: 9px !important; padding: 1px 3px !important; }
@@ -513,7 +515,7 @@ function applyZoom(z) {
   localStorage.setItem('v365_zoom', zoom);
   const s = document.getElementById('zoomSlider'); if (s) s.value = zoom;
   const l = document.getElementById('zoomLbl');    if (l) l.textContent = zoom + '%';
-  requestAnimationFrame(sizeYearSpanLabels);
+  requestAnimationFrame(() => { fitYearEvents(); sizeYearSpanLabels(); });
 }
 function setRowH(z) { applyZoom(z); }
 
@@ -959,6 +961,7 @@ function sizeYearSpanLabels() {
   grid.querySelectorAll('.year-span-label').forEach(label=>label.remove());
   const gridRect=grid.getBoundingClientRect();
   grid.querySelectorAll('.g-day-event.multi-start[data-span-title]').forEach(start=>{
+    if (start.classList.contains('is-collapsed')) return;
     const startCell=start.closest('.g-day');
     const endCell=grid.querySelector(`.g-day[data-month="${startCell.dataset.month}"][data-day="${start.dataset.endDay}"]`);
     if(!endCell) return;
@@ -973,6 +976,108 @@ function sizeYearSpanLabels() {
     label.style.height=`${startRect.height}px`;
     grid.appendChild(label);
   });
+}
+
+// Fit All shortens every month row without changing how many events were drawn.
+// Measure the real chip height, then keep one month-wide set of multi-day lanes
+// so a bar cannot continue into the next month or jump between days.
+function yearStackHeight(chips, chipH, gap, moreH, withMore) {
+  let height = chips > 0 ? chips * chipH + Math.max(0, chips - 1) * gap : 0;
+  if (withMore) height += (chips > 0 ? gap : 0) + moreH;
+  return height;
+}
+function yearChipsThatFit(space, chipH, gap, moreH, withMore) {
+  if (!(chipH > 0)) return 0;
+  let count = 0;
+  while (count < 16 && yearStackHeight(count + 1, chipH, gap, moreH, withMore) <= space) count++;
+  return count;
+}
+function yearStackMetrics() {
+  const cell = document.querySelector('#yearGrid .g-day:not(.invalid)');
+  if (!cell) return null;
+  const probe = document.createElement('div');
+  probe.className = 'g-day-events';
+  probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none';
+  probe.innerHTML = '<div class="g-day-event allday">Sample</div><div class="g-more">+2 more</div>';
+  cell.appendChild(probe);
+  const style = getComputedStyle(cell);
+  const padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+  probe.style.width = Math.max(0, cell.clientWidth - padX) + 'px';
+  const top = cell.querySelector('.g-day-top');
+  const metrics = {
+    space: cell.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+      - (top ? top.offsetHeight + parseFloat(getComputedStyle(top).marginBottom || 0) : 0),
+    gap: parseFloat(getComputedStyle(probe).rowGap || getComputedStyle(probe).gap) || 0,
+    chipH: probe.querySelector('.g-day-event').offsetHeight,
+    moreH: probe.querySelector('.g-more').offsetHeight
+  };
+  probe.remove();
+  return metrics;
+}
+function yearDayParts(day) {
+  const box = day.querySelector('.g-day-events');
+  if (!box) return null;
+  return {
+    box,
+    lanes: [...box.querySelectorAll('[data-year-lane]')],
+    singles: [...box.querySelectorAll('[data-year-single]')]
+  };
+}
+function yearMonthFits(days, lanesToKeep, metrics) {
+  const capFull = yearChipsThatFit(metrics.space, metrics.chipH, metrics.gap, metrics.moreH, false);
+  const capMore = yearChipsThatFit(metrics.space, metrics.chipH, metrics.gap, metrics.moreH, true);
+  return days.every(day => {
+    const parts = yearDayParts(day);
+    if (!parts) return true;
+    const shownSlots = parts.lanes.filter(el => Number(el.dataset.yearLane) < lanesToKeep);
+    const hiddenLaneEvents = parts.lanes.filter(el =>
+      Number(el.dataset.yearLane) >= lanesToKeep && !el.classList.contains('g-day-event-slot')).length;
+    const needsMore = hiddenLaneEvents > 0 || shownSlots.length + parts.singles.length > capFull;
+    return !needsMore || shownSlots.length <= capMore;
+  });
+}
+function fitYearEvents() {
+  const grid = document.getElementById('yearGrid');
+  const metrics = grid && yearStackMetrics();
+  if (!metrics) return;
+  for (let month = 0; month < 12; month++) {
+    const days = [...grid.querySelectorAll(`.g-day[data-month="${month}"]`)];
+    let laneCount = 0;
+    days.forEach(day => (yearDayParts(day)?.lanes || []).forEach(el => {
+      laneCount = Math.max(laneCount, Number(el.dataset.yearLane) + 1);
+    }));
+    let lanesToKeep = 0;
+    for (let candidate = laneCount; candidate >= 0; candidate--) {
+      if (yearMonthFits(days, candidate, metrics)) { lanesToKeep = candidate; break; }
+    }
+    const capFull = yearChipsThatFit(metrics.space, metrics.chipH, metrics.gap, metrics.moreH, false);
+    const capMore = yearChipsThatFit(metrics.space, metrics.chipH, metrics.gap, metrics.moreH, true);
+    days.forEach(day => {
+      const parts = yearDayParts(day);
+      if (!parts) return;
+      const shownSlots = parts.lanes.filter(el => Number(el.dataset.yearLane) < lanesToKeep);
+      const hiddenLaneEvents = parts.lanes.filter(el =>
+        Number(el.dataset.yearLane) >= lanesToKeep && !el.classList.contains('g-day-event-slot'));
+      const needsMore = hiddenLaneEvents.length > 0 || shownSlots.length + parts.singles.length > capFull;
+      const singleBudget = Math.max(0, (needsMore ? capMore : capFull) - shownSlots.length);
+      parts.lanes.forEach(el => el.classList.toggle('is-collapsed', Number(el.dataset.yearLane) >= lanesToKeep));
+      parts.singles.forEach((el, index) => el.classList.toggle('is-collapsed', index >= singleBudget));
+      const hidden = hiddenLaneEvents.length + parts.singles.filter(el => el.classList.contains('is-collapsed')).length;
+      let more = parts.box.querySelector('.g-more');
+      const shownChips = shownSlots.length + Math.min(parts.singles.length, singleBudget);
+      const moreFits = hidden > 0 && yearStackHeight(shownChips, metrics.chipH, metrics.gap, metrics.moreH, true) <= metrics.space;
+      if (moreFits) {
+        if (!more) {
+          more = document.createElement('div');
+          more.className = 'g-more';
+          parts.box.appendChild(more);
+        }
+        more.textContent = `+${hidden} more`;
+        if (more.scrollWidth > more.clientWidth + 1) more.textContent = `+${hidden}`;
+        more.setAttribute('aria-label', `${hidden} more`);
+      } else if (more) more.remove();
+    });
+  }
 }
 
 // ── Build Wall Calendar Grid ──
@@ -992,7 +1097,6 @@ function buildGrid() {
   for (let m = 0; m < 12; m++) {
     const isQtr = m === 3 || m === 6 || m === 9; // APR / JUL / OCT
     const multiLanes = yearMonthLanes(m);
-    const MAX = 4;
 
     // Month label
     html += `<button class="g-month-lbl${isQtr ? ' qtr-start' : ''}" onclick="setView('month',${m})" title="Open ${MONS[m]} month view">${MONS[m]}</button>`;
@@ -1027,40 +1131,34 @@ function buildGrid() {
 
         if (dayEvts.length) {
           html += '<div class="g-day-events">';
-          let shown = 0;
           // Only reserve through the highest multi-day lane active today.
           // Reserving the whole month's maximum lane count hides normal events
           // on unrelated dates and produces misleading "+ more" indicators.
           let reservedRows = 0;
-          for (let lane=0; lane<Math.min(MAX,multiLanes.length); lane++) {
+          for (let lane=0; lane<multiLanes.length; lane++) {
             if (multiLanes[lane].some(candidate=>candidate.start<=d && candidate.end>=d))
               reservedRows=lane+1;
           }
           for (let lane=0; lane<reservedRows; lane++) {
             const item=multiLanes[lane].find(candidate=>candidate.start<=d && candidate.end>=d);
             if (!item) {
-              html += '<div class="g-day-event g-day-event-slot" aria-hidden="true">&nbsp;</div>';
+              html += `<div class="g-day-event g-day-event-slot" data-year-lane="${lane}" aria-hidden="true">&nbsp;</div>`;
               continue;
             }
             const ev=item.ev;
-            shown++;
             const t = ev.allDay ? '' : fmt(ev.start) + ' ';
             const multi = spanClass(ev,key);
             const labelData=(key===ev.spanStart || d===1)
               ? ` data-span-title="${encodeURIComponent(ev.title)}" data-end-day="${item.end}"`
               : '';
-            html += `<div class="g-day-event${ev.allDay?' allday':''}${multi}"${labelData} style="background:${ev.color}" title="${ev.title}">${t}&nbsp;</div>`;
+            html += `<div class="g-day-event${ev.allDay?' allday':''}${multi}" data-year-lane="${lane}" data-event-id="${encodeURIComponent(eventKey(ev))}"${labelData} style="background:${ev.color}" title="${ev.title}">${t}&nbsp;</div>`;
           }
           dayEvts
             .filter(ev=>!ev.allDay || ev.spanStart===ev.spanEnd)
-            .slice(0,Math.max(0,MAX-reservedRows))
             .forEach(ev => {
-              shown++;
               const t = ev.allDay ? '' : fmt(ev.start) + ' ';
-              html += `<div class="g-day-event${ev.allDay?' allday':''}" style="background:${ev.color}" title="${ev.title}">${t}${ev.title}</div>`;
+              html += `<div class="g-day-event${ev.allDay?' allday':''}" data-year-single="" style="background:${ev.color}" title="${ev.title}">${t}${ev.title}</div>`;
             });
-          if (dayEvts.length > shown)
-            html += `<div class="g-more">+${dayEvts.length - shown} more</div>`;
           html += '</div>';
         }
         html += '</div>';
@@ -1070,6 +1168,7 @@ function buildGrid() {
 
   html += '</div>';
   document.getElementById('app').innerHTML = html;
+  fitYearEvents();
   requestAnimationFrame(sizeYearSpanLabels);
 
   // Legend
